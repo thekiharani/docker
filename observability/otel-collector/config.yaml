@@ -1,0 +1,208 @@
+extensions:
+  health_check:
+    endpoint: 0.0.0.0:13133
+  file_storage:
+    directory: /var/lib/otelcol/file_storage
+    timeout: 10s
+  basic_auth/openobserve:
+    client_auth:
+      username: ${env:OPENOBSERVE_USER}
+      password: ${env:OPENOBSERVE_PASSWORD}
+  docker_observer:
+    endpoint: unix:///var/run/docker.sock
+    api_version: "1.44"
+    include_all_containers: true
+    excluded_images:
+      - "*opentelemetry-collector*"
+
+receivers:
+  otlp:
+    protocols:
+      grpc:
+        endpoint: 0.0.0.0:4317
+      http:
+        endpoint: 0.0.0.0:4318
+
+  receiver_creator:
+    watch_observers: [docker_observer]
+    receivers:
+      filelog:
+        rule: type == "container" && port == 0 && name != "noria_otel_collector" && name != "noria_openobserve"
+        config:
+          include:
+            - /var/lib/docker/containers/`container_id`/`container_id`-json.log
+          start_at: end
+          storage: file_storage
+          include_file_name: false
+          include_file_path: false
+          operators:
+            - id: container-parser
+              type: container
+              format: docker
+              add_metadata_from_filepath: false
+            - id: parse-json-body
+              type: json_parser
+              if: 'body matches "^\\s*\\{"'
+              parse_from: body
+              parse_to: attributes
+              on_error: send_quiet
+            - id: parse-severity
+              type: severity_parser
+              if: 'attributes.level != nil'
+              parse_from: attributes.level
+              on_error: send_quiet
+            - id: parse-trace
+              type: trace_parser
+              if: 'attributes.trace_id != nil && attributes.span_id != nil'
+              trace_id:
+                parse_from: attributes.trace_id
+              span_id:
+                parse_from: attributes.span_id
+              on_error: send_quiet
+            - id: move-msg-to-body
+              type: move
+              if: 'attributes.msg != nil'
+              from: attributes.msg
+              to: body
+            - id: add-container-id
+              type: add
+              field: resource["container.id"]
+              value: '`container_id`'
+            - id: add-container-name
+              type: add
+              field: resource["container.name"]
+              value: '`name`'
+            - id: add-container-image
+              type: add
+              field: resource["container.image.name"]
+              value: '`image`'
+            - id: add-service-name
+              type: add
+              field: resource["service.name"]
+              value: '`"com.docker.compose.service" in labels ? labels["com.docker.compose.service"] : name`'
+            - id: add-compose-project
+              type: add
+              field: resource["com.docker.compose.project"]
+              value: '`"com.docker.compose.project" in labels ? labels["com.docker.compose.project"] : ""`'
+            - id: add-docker-stack
+              type: add
+              field: resource["docker_stack"]
+              value: '`"com.docker.compose.project" in labels ? labels["com.docker.compose.project"] : ""`'
+
+  host_metrics:
+    root_path: /hostfs
+    collection_interval: 60s
+    scrapers:
+      cpu:
+        metrics:
+          system.cpu.utilization:
+            enabled: true
+      memory:
+        metrics:
+          system.memory.utilization:
+            enabled: true
+      load: {}
+      disk: {}
+      filesystem:
+        exclude_fs_types:
+          fs_types:
+            - autofs
+            - binfmt_misc
+            - bpf
+            - cgroup2
+            - configfs
+            - debugfs
+            - devpts
+            - devtmpfs
+            - fusectl
+            - hugetlbfs
+            - iso9660
+            - mqueue
+            - nsfs
+            - overlay
+            - proc
+            - procfs
+            - pstore
+            - rpc_pipefs
+            - securityfs
+            - selinuxfs
+            - squashfs
+            - sysfs
+            - tracefs
+            - tmpfs
+          match_type: strict
+        exclude_mount_points:
+          mount_points:
+            - ^/(dev|proc|sys|run/docker|var/lib/docker)(/|$)
+          match_type: regexp
+      network: {}
+      paging: {}
+
+  docker_stats:
+    endpoint: unix:///var/run/docker.sock
+    api_version: "1.44"
+    collection_interval: 60s
+    timeout: 10s
+    excluded_images:
+      - "*registry.k8s.io/pause*"
+
+processors:
+  memory_limiter:
+    check_interval: 5s
+    limit_mib: 180
+    spike_limit_mib: 45
+  resource:
+    attributes:
+      - key: host.name
+        value: ${env:OTEL_HOST_NAME}
+        action: upsert
+      - key: deployment.environment.name
+        value: local
+        action: upsert
+exporters:
+  otlp_http/openobserve:
+    endpoint: http://noria_openobserve:5080/api/default
+    auth:
+      authenticator: basic_auth/openobserve
+    headers:
+      stream-name: default
+    sending_queue:
+      enabled: true
+      batch:
+        sizer: items
+        min_size: 1024
+        max_size: 2048
+        flush_timeout: 5s
+    compression: gzip
+    timeout: 15s
+    retry_on_failure:
+      enabled: true
+      initial_interval: 5s
+      max_interval: 30s
+      max_elapsed_time: 120s
+
+service:
+  extensions: [health_check, file_storage, docker_observer, basic_auth/openobserve]
+  telemetry:
+    logs:
+      level: warn
+    metrics:
+      readers:
+        - pull:
+            exporter:
+              prometheus:
+                host: 0.0.0.0
+                port: 8888
+  pipelines:
+    traces:
+      receivers: [otlp]
+      processors: [memory_limiter, resource]
+      exporters: [otlp_http/openobserve]
+    logs:
+      receivers: [receiver_creator, otlp]
+      processors: [memory_limiter, resource]
+      exporters: [otlp_http/openobserve]
+    metrics:
+      receivers: [host_metrics, docker_stats, otlp]
+      processors: [memory_limiter, resource]
+      exporters: [otlp_http/openobserve]
