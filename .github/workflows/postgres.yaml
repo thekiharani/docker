@@ -79,25 +79,31 @@ jobs:
             if git ls-remote --exit-code --heads origin "$branch" >/dev/null; then
               echo "pgvector $LATEST is out; its pull request is already open"
             else
-              git switch -q -c "$branch"
-              sha256=$(curl -fsSL --retry 3 "https://github.com/pgvector/pgvector/archive/refs/tags/v$LATEST.tar.gz" | sha256sum | cut -d' ' -f1)
-              sed -i -E "s/^ARG PGVECTOR_VERSION=.+$/ARG PGVECTOR_VERSION=$LATEST/; s/^ARG PGVECTOR_SHA256=.+$/ARG PGVECTOR_SHA256=$sha256/" postgres.Dockerfile
-              git config user.name "github-actions[bot]"
-              git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-              git commit -qam "Bump pgvector to $LATEST"
-              git push -q origin "$branch"
-              gh pr create --base "$GITHUB_REF_NAME" --head "$branch" \
-                --title "Bump pgvector to $LATEST" \
-                --body "$(printf '%s\n' \
-                  "pgvector $LATEST is out; this image carries $PINNED. The tarball's sha256 is $sha256." \
-                  "Release notes: https://github.com/pgvector/pgvector/blob/master/CHANGELOG.md" \
-                  "" \
-                  "Merging builds and publishes \`$IMAGE\` for Postgres $MAJORS with it. Then pull it, recreate the container," \
-                  "and in every database that has the extension, \`template1\` included, run:" \
-                  "" \
-                  "    ALTER EXTENSION vector UPDATE;")"
-              git switch -q -
-              echo "pgvector $PINNED -> $LATEST: opened a pull request"
+              git switch -q -c "$branch" origin/dev
+              dev_pinned=$(sed -nE 's/^ARG PGVECTOR_VERSION=(.+)$/\1/p' postgres.Dockerfile)
+              if [ "$dev_pinned" = "$LATEST" ]; then
+                git switch -q -
+                echo "pgvector $LATEST is already on dev"
+              else
+                sha256=$(curl -fsSL --retry 3 "https://github.com/pgvector/pgvector/archive/refs/tags/v$LATEST.tar.gz" | sha256sum | cut -d' ' -f1)
+                sed -i -E "s/^ARG PGVECTOR_VERSION=.+$/ARG PGVECTOR_VERSION=$LATEST/; s/^ARG PGVECTOR_SHA256=.+$/ARG PGVECTOR_SHA256=$sha256/" postgres.Dockerfile
+                git config user.name "github-actions[bot]"
+                git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+                git commit -qam "Bump pgvector to $LATEST"
+                git push -q origin "$branch"
+                gh pr create --base dev --head "$branch" \
+                  --title "Bump pgvector to $LATEST" \
+                  --body "$(printf '%s\n' \
+                    "pgvector $LATEST is out; this image carries $PINNED. The tarball's sha256 is $sha256." \
+                    "Release notes: https://github.com/pgvector/pgvector/blob/master/CHANGELOG.md" \
+                    "" \
+                    "Merging into \`dev\` and then \`main\` builds and publishes \`$IMAGE\` for Postgres $MAJORS with it. Then pull it, recreate the container," \
+                    "and in every database that has the extension, \`template1\` included, run:" \
+                    "" \
+                    "    ALTER EXTENSION vector UPDATE;")"
+                git switch -q -
+                echo "pgvector $PINNED -> $LATEST: opened a pull request against dev"
+              fi
             fi
           fi
 
