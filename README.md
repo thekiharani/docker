@@ -12,7 +12,8 @@ them.
   daily and weekly retention and verified restores, published as
   `ghcr.io/thekiharani/pg-backup`.
 - `compose.yaml` — the local **noria** stack: MariaDB, PostgreSQL with pgvector,
-  Redis and Mailpit, on the external `norialabs` network.
+  Redis, Mailpit, OpenObserve, ClickHouse and the OpenTelemetry Collector on
+  the external `norialabs` network.
 - `compose-db.yaml` — reference only, never run. It keeps the older MySQL and
   smartfin service definitions to copy from.
 
@@ -22,14 +23,16 @@ made from has moved upstream.
 
 ## Local stack
 
-Everything in `compose.yaml` is driven from `.env`, which is not committed:
-images, ports, database names and credentials. The only literals in the file
-are the container ports on the right-hand side of each mapping, which the
-images fix.
+The root `.env` supplies credentials and the image, port and database settings
+for the local databases and Mailpit. The observability services use fixed image
+tags and loopback ports. See [local observability](observability/README.md)
+for the collector and persistent volumes.
 
 | variable | value | used by |
 |---|---|---|
 | `DB_USER` / `DP_PASS` | shared | mariadb, postgres, redis |
+| `OPENOBSERVE_USER` / `OPENOBSERVE_PASSWORD` | root email and password | OpenObserve, collector |
+| `CLICKHOUSE_USER` / `CLICKHOUSE_PASSWORD` | database credentials | ClickHouse |
 | `MARIADB_IMAGE` / `MARIADB_PORT` / `MARIADB_DATABASE` | `mariadb:13.0`, 3326, `norialabs` | mariadb |
 | `POSTGRES_IMAGE` / `POSTGRES_PORT` / `POSTGRES_DB` | `ghcr.io/thekiharani/postgres:19-trixie`, 5452, `norialabs` | postgres |
 | `REDIS_IMAGE` / `REDIS_PORT` | `redis:8.12-trixie`, 6399 | redis |
@@ -48,11 +51,11 @@ MariaDB uses the external `noria_mariadb_data` volume, mounted at
 `/var/lib/mysql`. Create it before the first start:
 
     docker volume create noria_mariadb_data
-    docker compose pull noria_mariadb
-    docker compose up -d --wait noria_mariadb
+    docker compose pull mariadb
+    docker compose up -d --wait mariadb
 
-Connect from the host at `localhost:3326`, or from the `norialabs` network at
-`noria_mariadb:3306`, using `MARIADB_DATABASE`, `DB_USER` and `DP_PASS` from `.env`.
+Connect from the host at `localhost:3326` (or `mariadb.orb.local:3306` via OrbStack), or from the `norialabs` network at
+`mariadb:3306` (or `noria_mariadb:3306`), using `MARIADB_DATABASE`, `DB_USER` and `DP_PASS` from `.env`.
 
 ## Postgres with pgvector
 
@@ -98,7 +101,7 @@ Set `POSTGRES_IMAGE` to a major's tag to follow updates within it, or to a sha
 tag to hold still. Avoid `latest` for anything with data: it moves to the next
 major when one is added. Then:
 
-    docker compose pull noria_postgres && docker compose up -d noria_postgres
+    docker compose pull postgres && docker compose up -d postgres
 
 Each tag is a drop-in replacement for `postgres:<major>-trixie` and
 `pgvector/pgvector:pg<major>-trixie`: same entrypoint, environment variables and

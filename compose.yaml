@@ -1,9 +1,15 @@
 name: noria
 
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
 services:
-  noria_mariadb:
+  mariadb:
     image: ${MARIADB_IMAGE}
-    container_name: noria_mariadb
+    container_name: mariadb
     restart: unless-stopped
     env_file: .env
     environment:
@@ -23,11 +29,13 @@ services:
     volumes:
       - mariadb_data:/var/lib/mysql
     networks:
-      - norialabs
+      norialabs:
+        aliases:
+          - noria_mariadb
 
-  noria_postgres:
+  postgres:
     image: ${POSTGRES_IMAGE}
-    container_name: noria_postgres
+    container_name: postgres
     restart: unless-stopped
     env_file: .env
     environment:
@@ -46,11 +54,13 @@ services:
     volumes:
       - postgres_data:/var/lib/postgresql
     networks:
-      - norialabs
+      norialabs:
+        aliases:
+          - noria_postgres
 
-  noria_redis:
+  redis:
     image: ${REDIS_IMAGE}
-    container_name: noria_redis
+    container_name: redis
     restart: unless-stopped
     env_file: .env
     command: ["redis-server", "--requirepass", "${DP_PASS}"]
@@ -66,11 +76,13 @@ services:
     volumes:
       - redis_data:/data
     networks:
-      - norialabs
+      norialabs:
+        aliases:
+          - noria_redis
 
-  noria_mailpit:
+  mailpit:
     image: ${MAILPIT_IMAGE}
-    container_name: noria_mailpit
+    container_name: mailpit
     restart: unless-stopped
     env_file: .env
     ports:
@@ -79,7 +91,121 @@ services:
     volumes:
       - mailpit_data:/data
     networks:
-      - norialabs
+      norialabs:
+        aliases:
+          - noria_mailpit
+
+  openobserve:
+    image: public.ecr.aws/zinclabs/openobserve-enterprise:v1.3.0
+    container_name: openobserve
+    init: true
+    stop_grace_period: 30s
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:5080:5080"
+    environment:
+      ZO_DATA_DIR: /data
+      ZO_LOCAL_MODE: "true"
+      ZO_LOCAL_MODE_STORAGE: disk
+      ZO_TELEMETRY: "false"
+      ZO_COMPACT_DATA_RETENTION_DAYS: "30"
+      ZO_DISK_CACHE_MAX_SIZE: "2048"
+      ZO_WEB_URL: http://localhost:5080
+      ZO_ROOT_USER_EMAIL: ${OPENOBSERVE_USER:?Set OPENOBSERVE_USER in .env}
+      ZO_ROOT_USER_PASSWORD: ${OPENOBSERVE_PASSWORD:?Set OPENOBSERVE_PASSWORD in .env}
+      ZO_MCP_ENABLED: "true"
+    volumes:
+      - openobserve_data:/data
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 1G
+        reservations:
+          memory: 256M
+    logging: *logging
+    networks:
+      norialabs:
+        aliases:
+          - noria_openobserve
+
+  clickhouse:
+    image: clickhouse/clickhouse-server:26.8
+    container_name: clickhouse
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8123:8123"
+      - "127.0.0.1:19000:9000"
+    environment:
+      CLICKHOUSE_USER: ${CLICKHOUSE_USER:?Set CLICKHOUSE_USER in .env}
+      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:?Set CLICKHOUSE_PASSWORD in .env}
+    volumes:
+      - clickhouse_data:/var/lib/clickhouse
+    ulimits:
+      nofile:
+        soft: 262144
+        hard: 262144
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - >-
+          clickhouse-client --user "$$CLICKHOUSE_USER" --password "$$CLICKHOUSE_PASSWORD"
+          --query 'SELECT 1' >/dev/null
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+    deploy:
+      resources:
+        limits:
+          memory: 1G
+    logging: *logging
+    networks:
+      norialabs:
+        aliases:
+          - noria_clickhouse
+
+  otel:
+    image: otel/opentelemetry-collector-contrib:0.167.0
+    container_name: otel
+    restart: unless-stopped
+    user: "0:0"
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    command: ["--config=/etc/otelcol-contrib/config.yaml"]
+    ports:
+      - "127.0.0.1:4317:4317"
+      - "127.0.0.1:4318:4318"
+      - "127.0.0.1:13133:13133"
+      - "127.0.0.1:8888:8888"
+    environment:
+      OPENOBSERVE_USER: ${OPENOBSERVE_USER:?Set OPENOBSERVE_USER in .env}
+      OPENOBSERVE_PASSWORD: ${OPENOBSERVE_PASSWORD:?Set OPENOBSERVE_PASSWORD in .env}
+      OTEL_HOST_NAME: ${OTEL_HOST_NAME:-norialabs-local}
+    volumes:
+      - ./observability/otel/config.yaml:/etc/otelcol-contrib/config.yaml:ro
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - /var/lib/docker/containers:/var/lib/docker/containers:ro
+      - /:/hostfs:ro
+      - otel_storage:/var/lib/otelcol/file_storage
+    depends_on:
+      - openobserve
+    deploy:
+      resources:
+        limits:
+          memory: 256M
+    logging: *logging
+    networks:
+      norialabs:
+        aliases:
+          - noria_otel_collector
 
 networks:
   norialabs:
@@ -92,3 +218,12 @@ volumes:
   postgres_data:
   redis_data:
   mailpit_data:
+  clickhouse_data:
+    external: true
+    name: noria_clickhouse_data
+  openobserve_data:
+    external: true
+    name: noria_openobserve_data
+  otel_storage:
+    external: true
+    name: otel_storage
