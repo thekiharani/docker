@@ -27,7 +27,7 @@ receivers:
     watch_observers: [docker_observer]
     receivers:
       filelog:
-        rule: type == "container" && port == 0 && name != "noria_otel_collector" && name != "noria_openobserve"
+        rule: type == "container" && port == 0 && name != "otel" && name != "openobserve"
         config:
           include:
             - /var/lib/docker/containers/`container_id`/`container_id`-json.log
@@ -161,7 +161,7 @@ processors:
         action: upsert
 exporters:
   otlp_http/openobserve:
-    endpoint: http://noria_openobserve:5080/api/default
+    endpoint: http://openobserve:5080/api/default
     auth:
       authenticator: basic_auth/openobserve
     headers:
