@@ -99,21 +99,27 @@ jobs:
             if git ls-remote --exit-code --heads origin "$branch" >/dev/null; then
               echo "rclone $LATEST_RCLONE is out; its pull request is already open"
             else
-              git switch -q -c "$branch"
-              sed -i -E "s/^ARG RCLONE_VERSION=.+$/ARG RCLONE_VERSION=$LATEST_RCLONE/" pg-backup.Dockerfile
-              git config user.name "github-actions[bot]"
-              git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-              git commit -qam "Bump rclone to $LATEST_RCLONE"
-              git push -q origin "$branch"
-              gh pr create --base "$GITHUB_REF_NAME" --head "$branch" \
-                --title "Bump rclone to $LATEST_RCLONE" \
-                --body "$(printf '%s\n' \
-                  "rclone $LATEST_RCLONE is out; this image carries $PINNED_RCLONE." \
-                  "Release notes: https://rclone.org/changelog/" \
-                  "" \
-                  "Merging compiles it with only the S3 and local backends, publishes \`$IMAGE\` for Postgres $MAJORS, and the hosts pull it.")"
-              git switch -q -
-              echo "rclone $PINNED_RCLONE -> $LATEST_RCLONE: opened a pull request"
+              git switch -q -c "$branch" origin/dev
+              dev_pinned=$(sed -nE 's/^ARG RCLONE_VERSION=(.+)$/\1/p' pg-backup.Dockerfile)
+              if [ "$dev_pinned" = "$LATEST_RCLONE" ]; then
+                git switch -q -
+                echo "rclone $LATEST_RCLONE is already on dev"
+              else
+                sed -i -E "s/^ARG RCLONE_VERSION=.+$/ARG RCLONE_VERSION=$LATEST_RCLONE/" pg-backup.Dockerfile
+                git config user.name "github-actions[bot]"
+                git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+                git commit -qam "Bump rclone to $LATEST_RCLONE"
+                git push -q origin "$branch"
+                gh pr create --base dev --head "$branch" \
+                  --title "Bump rclone to $LATEST_RCLONE" \
+                  --body "$(printf '%s\n' \
+                    "rclone $LATEST_RCLONE is out; this image carries $PINNED_RCLONE." \
+                    "Release notes: https://rclone.org/changelog/" \
+                    "" \
+                    "Merging into \`dev\` and then \`main\` compiles it with only the S3 and local backends, publishes \`$IMAGE\` for Postgres $MAJORS, and the hosts pull it.")"
+                git switch -q -
+                echo "rclone $PINNED_RCLONE -> $LATEST_RCLONE: opened a pull request against dev"
+              fi
             fi
           fi
 
